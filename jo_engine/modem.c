@@ -26,7 +26,6 @@
 ** SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 
-#include <string.h>
 #include <jo/jo.h>
 #include <jo/uart16550.h>
 #include <jo/modem.h>
@@ -158,6 +157,21 @@ modem_result_t modem_probe(const saturn_uart16550_t* uart) {
     return MODEM_TIMEOUT_ERR;
 }
 
+/* Build "ATDT<number>" in cmd (size bytes); false if it does not fit */
+static bool modem_build_dial_command(char* cmd, unsigned int size, const char* number) {
+    static const char prefix[] = "ATDT";
+    unsigned int i = 0;
+
+    if (!number) return false;
+    for (; prefix[i]; i++) cmd[i] = prefix[i];
+    for (; *number; number++) {
+        if (i >= size - 1) return false;
+        cmd[i++] = *number;
+    }
+    cmd[i] = '\0';
+    return true;
+}
+
 /**
  * Dial a number with caller-supplied timeout.
  * The timeout must be long enough for the modem to connect (~30s typical).
@@ -167,8 +181,7 @@ modem_result_t modem_dial(const saturn_uart16550_t* uart,
                           uint32_t timeout) {
     char cmd[64];
     char buf[MODEM_LINE_MAX];
-    strcpy(cmd, "ATDT");
-    strcat(cmd, number);
+    if (!modem_build_dial_command(cmd, sizeof(cmd), number)) return MODEM_ERROR;
     return modem_command_timeout(uart, cmd, buf, sizeof(buf), timeout);
 }
 
@@ -420,7 +433,7 @@ static modem_result_t modem_async_read_result(void) {
 
 /* Queue "<cmd>\r" and switch to waiting for its result */
 static bool modem_async_start_command(const char* cmd, unsigned int timeout_frames) {
-    int len = (int)strlen(cmd);
+    int len = jo_strlen(cmd);
 
     if (modem_async_tx_free() < len + 1) return false;
     modem_async_discard_rx();
@@ -446,9 +459,7 @@ bool modem_async_dial(const saturn_uart16550_t* uart, const char* number,
                       unsigned int timeout_frames) {
     char cmd[MODEM_LINE_MAX];
 
-    if (!number || strlen(number) > sizeof(cmd) - 5) return false;
-    strcpy(cmd, "ATDT");
-    strcat(cmd, number);
+    if (!modem_build_dial_command(cmd, sizeof(cmd), number)) return false;
     return modem_async_command(uart, cmd, timeout_frames);
 }
 
@@ -591,7 +602,10 @@ static inline int modem_read_line(const saturn_uart16550_t* uart,
 
 /* true if s starts with prefix p */
 static inline bool modem_starts_with(const char* s, const char* p) {
-    return strncmp(s, p, strlen(p)) == 0;
+    while (*p) {
+        if (*s++ != *p++) return false;
+    }
+    return true;
 }
 
 /* NetLink numeric (ATV0) CONNECT codes -> rate (ROM table 6CFC/6D78) */
@@ -619,9 +633,9 @@ static inline modem_result_t modem_parse_response(const char* response) {
     /* skip noise left in the FIFO (e.g. after power-on) */
     while (*response && (*response < ' ' || *response > '~')) response++;
 
-    len = (int)strlen(response);
+    len = jo_strlen(response);
     if (len >= MODEM_LINE_MAX) len = MODEM_LINE_MAX - 1;
-    memcpy(modem_last_response, response, len);
+    jo_memcpy(modem_last_response, response, len);
     modem_last_response[len] = '\0';
     modem_last_response_len = len;
 
